@@ -1,10 +1,14 @@
-# Token Readout V1.0 · 词元用量
+# Token Readout V1.1 · 词元用量
 
 在 Mac 上查看 DeepSeek Harness、Codex 和 MiniMax Code 的本机 Token 用量。可以按日期和模型筛选，查看输入与输出、模型占比、用量趋势和年度热力图。Codex 额度和重置倒计时取决于本机日志是否提供相关记录。
 
+## V1.1 更新
+
+修复了退出后数字单位可能恢复为默认值的问题。选择「万 / 亿」或「K / M」后，总览、趋势图和模型明细会同步切换。重新打开同一试用版时会沿用上次选择。升级会保留 V1.0 试用版已保存的设置。
+
 ## 下载与安装
 
-[下载 Token Readout Trial V1.0（构建 8，约 45 MB）](https://github.com/KevinYang08/Token-Readout/raw/refs/heads/main/Token-Readout-V1.0-trial-8-arm64.zip) · [SHA-256 校验值](./SHA256SUMS.txt)
+[下载 Token Readout Trial V1.1（构建 9，约 45 MB）](https://github.com/KevinYang08/Token-Readout/raw/refs/heads/main/Token-Readout-V1.1-trial-9-arm64.zip) · [SHA-256 校验值](./SHA256SUMS.txt)
 
 适用于 **Apple Silicon Mac（M 系列），macOS 14 及以上**。已内置 Node.js 26.13.1，无需自行安装运行环境。
 
