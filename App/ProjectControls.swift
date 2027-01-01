@@ -1,27 +1,5 @@
 import SwiftUI
 
-struct ProjectMenu: View {
-    let catalog: ProjectCatalog
-    @Binding var selection: String
-
-    var body: some View {
-        Menu {
-            Picker("项目",selection:$selection) {
-                Text("全部项目").tag("")
-                ForEach(catalog.available,id:\.self) { key in
-                    Text(verbatim:catalog.names[key] ?? "未分配项目").tag(key)
-                }
-            }.pickerStyle(.inline)
-        } label: {
-            Image(systemName:selection.isEmpty ? "folder" : "folder.fill")
-                .foregroundStyle(selection.isEmpty ? Color.secondary : ReadoutStyle.accent)
-                .accessibilityLabel("按项目筛选")
-        }
-        .menuStyle(.borderlessButton).fixedSize()
-        .help("按项目筛选 · " + (catalog.names[selection] ?? "全部项目"))
-    }
-}
-
 struct ProjectChip: View {
     let name: String
     @Binding var selection: String

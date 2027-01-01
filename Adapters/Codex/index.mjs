@@ -7,7 +7,8 @@ const names=['input_tokens','output_tokens','cached_input_tokens','cache_write_i
 const counts=u=>names.map(k=>num(u?.[k]))
 export function parser(){
   return {stats:{},rows:[],prev:null,seen:new Set(),live:true,route:{},id:null,
-    epoch:0,ledger:new Map(),responses:new Map(),pending:null,turn:null,child:false}
+    epoch:0,ledger:new Map(),responses:new Map(),pending:null,turn:null,child:false,
+    tools:new Set(),settlement:null}
 }
 function quotaSnapshot(limits, timestamp) {
   if (!limits || (limits.limit_id ?? 'codex') !== 'codex') return
@@ -31,6 +32,21 @@ const difference=(a,b)=>a.map((x,i)=>x==null||b[i]==null?null:x-b[i])
 function edge(s,type){
   if(s.pending && type==='compacted')s.pending.compacted=true
   s.pending=null
+}
+
+// A response can launch several tools. Codex writes its usage before waiting
+// for the results, but can defer token_count until the last one arrives.
+function trackTool(s,p,timestamp){
+  if(!s.live||!s.id||typeof p.call_id!=='string'||!p.call_id)return
+  const kind=/^(function_call|custom_tool_call)(_output)?$/.exec(p.type)
+  if(!kind)return
+  const key=hash(kind[1],p.call_id)
+  if(!kind[2])s.tools.add(key)
+  else{
+    s.tools.delete(key)
+    const tail=s.settlement
+    if(tail?.open.delete(key)&&!tail.open.size)tail.ended=Date.parse(timestamp)
+  }
 }
 
 export function accept(s,a){
@@ -73,16 +89,21 @@ export function accept(s,a){
     }
     return
   }
+  if(a.type==='response_item')return trackTool(s,p,a.timestamp)
   if(a.type==='turn_context'){
     s.route.model=p.model
+    if(p.turn_id&&s.turn&&p.turn_id!==s.turn){s.tools.clear();s.settlement=null}
     if(p.turn_id)s.turn=p.turn_id
     return
   }
-  // Most usage records mirror token_count. Hold counters only, and require an
-  // adjacent compacted event before considering an otherwise unpaired record.
+  // Most usage records mirror token_count. Keep only two cumulative snapshots
+  // to check for an interrupted final write, never message or tool contents.
   if(a.type==='token_usage_record'){
     if(!s.id){bump(stats,'noSession');return}
     if(!s.live){bump(stats,'replayExcluded');return}
+    const open=s.tools
+    s.tools=new Set()
+    s.settlement=null
     const v=counts(p.usage)
     if((p.thread_id&&p.thread_id!==s.id)||!valid(v)){bump(stats,'invalidUsage');return}
     if(!v[5])return
@@ -93,18 +114,38 @@ export function accept(s,a){
     let item=s.ledger.get(row.recordId)
     if(!item){
       item={row,turn:p.turn_id??s.turn,compacted:false}
+      if(!s.turn||item.turn===s.turn)s.settlement={item,open}
       s.ledger.set(row.recordId,item)
-    }else if(item.row.totalTokens!==row.totalTokens){bump(stats,'conflictingRecord');return}
+      s.priorUsage=s.lastUsage
+      s.lastUsage=p.thread_id===s.id && typeof p.turn_id==='string' && p.turn_id &&
+        typeof p.response_id==='string' && p.response_id ?
+        {item,thread:counts(p.thread_token_usage),turn:counts(p.turn_token_usage)} : null
+    }else{
+      s.lastUsage=null
+      if(item.row.totalTokens!==row.totalTokens){bump(stats,'conflictingRecord');return}
+    }
     s.pending=item
     return
   }
   if(a.type!=='event_msg')return
   if(p.type==='task_started'){
+    s.tools.clear()
+    s.settlement=null
     s.turn=p.turn_id??null
     if(!s.live){
       const start=num(p.started_at)??Math.floor(Date.parse(a.timestamp)/1000)
       if(start>=s.gate)s.live=true
       else if(!Number.isFinite(start))bump(stats,'invalidChildTime')
+    }
+    return
+  }
+  if(['task_complete','task_aborted','turn_aborted'].includes(p.type)){
+    if(p.turn_id&&s.turn&&p.turn_id!==s.turn)return
+    s.tools.clear()
+    const tail=s.settlement
+    if(tail&&tail.ended==null&&(!p.turn_id||p.turn_id===tail.item.turn)){
+      tail.open.clear()
+      tail.ended=Date.parse(a.timestamp)
     }
     return
   }
@@ -119,6 +160,7 @@ export function accept(s,a){
     const quotaOnly = p.info==null && quotaSnapshot(p.rate_limits,a.timestamp)
     bump(stats,quotaOnly?'quotaOnly':'noInfo');return
   }
+  s.tools.clear()
   const t=counts(p.info.total_token_usage),l=counts(p.info.last_token_usage)
   // A copied response may rewind the cumulative counter. Resolve it before
   // changing either the previous counter or the reset epoch. Anonymous calls
@@ -309,9 +351,41 @@ function fillGaps(rows,windows,stats){
   }
 }
 
+// A session may end after a measured response but before its token_count.
+// Only accept the final usage, anchored to the previous settled call, at
+// EOF or after its tools have explicitly returned or terminated.
+// Both cumulative deltas must reproduce all six reported fields. Re-evaluate
+// on every scan so a late count or compaction replaces this fallback.
+function recoveryBlocker(group,item,unmatched,compactions){
+  if(group.length!==1)return 'copies'
+  if(unmatched.length!==1)return 'multiple'
+  const s=group[0],a=s.priorUsage,b=s.lastUsage,last=s.rows.at(-1)
+  const ended=s.settlement?.item===item&&Number.isFinite(s.settlement.ended)
+  if(s.size!==s.offset)return 'writing'
+  if(!ended&&s.pending!==item)return 'notFinal'
+  if(s.child||s.paginated)return 'history'
+  if(s.epoch||s.stats.cumulativeGap||s.stats.invalidUsage||s.stats.conflictingRecord||
+     s.stats.malformed||s.stats.replayedHeaders)return 'discontinuous'
+  if(!a||!b||b.item!==item||!last||!s.prev||a.item.compacted||a.item.turn!==item.turn||
+     a.item.turn!==s.extra.get(last.recordId)?.turn||
+     (last.requestId&&last.requestId!==a.item.row.requestId))return 'baseline'
+  if(!(Date.parse(a.item.row.timestamp)<=s.counterStamp&&s.counterStamp<=Date.parse(item.row.timestamp)))return 'sequence'
+  if(![a.turn,b.turn,a.thread,b.thread].every(v=>valid(v)&&v.every(Number.isSafeInteger)))return 'counters'
+  const agrees=fields.every((k,i)=>{
+    const n=item.row[k]
+    if(n==null||last[k]==null||last[k]!==a.item.row[k]||
+       b.thread[i]-a.thread[i]!==n||b.turn[i]-a.turn[i]!==n||
+       a.turn[i]<last[k]||a.turn[i]>a.thread[i])return false
+    const measured=s.rows.reduce((sum,r)=>sum+(r[k]??NaN),0)
+    const compressed=compactions.reduce((sum,r)=>sum+(r[k]??NaN),0)
+    return s.prev[i]===measured && a.thread[i]===measured+compressed
+  })
+  return agrees?null:'difference'
+}
+
 // Resolve copies across devices and archives before recovering anything.
 // Consuming each usage once also handles multiple equal-sized calls.
-function reconcile(id,group,stats,unique,restore){
+function reconcile(id,group,stats,unique,restore,onUnmatched){
   const rows=new Map(), ledger=new Map(), windows=[]
   let page,child=false
   for(const s of group){
@@ -375,9 +449,9 @@ function reconcile(id,group,stats,unique,restore){
       }
     }else bump(stats,'ambiguousHistory')
   }
-  let compressed=0
+  let compressed=0,verified=0
   // Prefer explicit response links over matching anonymous equal vectors.
-  const pool=[]
+  const pool=[],unmatched=[],compactions=[]
   for(const item of ledger.values()){
     const match=byID.get(item.row.requestId)
     if(!match){pool.push(item);continue}
@@ -391,24 +465,42 @@ function reconcile(id,group,stats,unique,restore){
       (!m.turn||!turn||m.turn===turn)&&
       fields.every(k=>m.row[k]==null||row[k]==null||m.row[k]===row[k]))
     if(match){match.used=true;continue}
-    if(!item.compacted){
-      bump(stats,'unpairedUsage')
-      bump(stats,'unpairedTokens',row.totalTokens)
-      // The live client can write a usage record before its matching count.
-      // Keep it excluded and visible, without treating a fresh write as lost.
-      const age=Date.now()-Date.parse(row.timestamp)
-      if(age>=0&&age<120000){
-        bump(stats,'awaitingSettlement')
-        bump(stats,'awaitingTokens',row.totalTokens)
-      }
-      continue
-    }
+    if(!item.compacted){unmatched.push(item);continue}
     unique.set(row.recordId,row)
+    compactions.push(row)
     compressed+=row.totalTokens
     bump(stats,'compactions')
     bump(stats,'compactionTokens',row.totalTokens)
   }
-  return {measured,compressed,child}
+  for(const item of unmatched){
+    const {row}=item
+    const settlement=group.length===1&&group[0].settlement?.item===item ? group[0].settlement : null
+    const waiting=!!settlement?.open.size
+    const age=Date.now()-Math.max(Date.parse(row.timestamp),settlement?.ended??0)
+    const pending=waiting||age>=0&&age<120000
+    if(!pending){
+      const blocker=age>=120000?recoveryBlocker(group,item,unmatched,compactions):'sequence'
+      if(!blocker){
+        unique.set(row.recordId,{...row,dataSource:'rollout.verified_tail'})
+        verified=row.totalTokens
+        bump(stats,'verifiedTailTokens',verified)
+        continue
+      }
+      onUnmatched?.(row,blocker)
+    }
+    bump(stats,'unpairedUsage')
+    bump(stats,'unpairedTokens',row.totalTokens)
+    if(pending){
+      bump(stats,'awaitingSettlement')
+      bump(stats,'awaitingTokens',row.totalTokens)
+      if(waiting){
+        bump(stats,'waitingToolRecords')
+        bump(stats,'waitingToolTokens',row.totalTokens)
+        onUnmatched?.(row,'tool')
+      }
+    }
+  }
+  return {measured,compressed,verified,child}
 }
 
 // The thread index can include inherited and remote usage. Never add it
@@ -425,7 +517,8 @@ function compareState(root,totals,stats,onName){
       for(const {id,tokens_used:tokens} of query.iterate()){
         const entry=totals.get(id)
         if(!entry)missing++
-        else if(!entry.child&&tokens!==entry.measured&&tokens!==entry.measured+entry.compressed)different++
+        else if(!entry.child && ![entry.measured,entry.measured+entry.compressed]
+          .some(n=>tokens===n||tokens===n+entry.verified))different++
       }
       // Only use the display name. Legacy "title" can contain the entire first prompt.
       if(onName && db.prepare("SELECT 1 FROM pragma_table_info('threads') WHERE name='name'").get()){
@@ -481,7 +574,8 @@ function update(path,cache,next,stats,local){
           const prefix=tail.subarray(0,512).toString()
           const type=prefix.match(/"type"\s*:\s*"([^"]+)"/)?.[1]
           if(['session_meta','turn_context','token_usage_record'].includes(type)||
-             (type==='event_msg'&&(/"(token_count|task_started)"/.test(prefix)||!prefix.includes('"payload"')))){
+             (type==='response_item'&&/"type"\s*:\s*"(function_call|custom_tool_call)(_output)?"/.test(prefix))||
+             (type==='event_msg'&&(/"(token_count|task_started|task_complete|task_aborted|turn_aborted)"/.test(prefix)||!prefix.includes('"payload"')))){
             try{accept(s,JSON.parse(tail))}catch{edge(s,null);bump(s.stats,'malformed')}
           }else{
             edge(s,type)
@@ -509,7 +603,8 @@ function verifiedForkBase(s,groups){
 
 export function createScanner(){
   let cache=new Map(),pageCache=new Map()
-  return (roots,collect,{checkState=false,onName,onParent,onProject}={})=>{
+  return function scan(roots,collect,options={},retry=true){
+    const {checkState=false,onName,onParent,onProject,onUnmatched}=options
     const next=new Map(),stats={},unique=new Map(),dirs=[],groups=new Map()
     const archives=[],nextPages=new Map()
     for(const root of new Set(roots))for(const dir of ['sessions','archived_sessions']){
@@ -555,12 +650,24 @@ export function createScanner(){
       else bump(stats,'repeatedSessionFiles')
       groups.get(s.id).push(s)
     }
-    const totals=new Map()
+    const totals=new Map(),unmatched=[],names=[]
+    const remember=onUnmatched?(row,reason)=>unmatched.push([row,reason]):null
     for(const [id,group] of groups){
       for(const s of group)if(s.forkBase){
         bump(stats,verifiedForkBase(s,groups)?'verifiedForkBase':'cumulativeGap')
       }
-      totals.set(id,reconcile(id,group,stats,unique,restore))
+      totals.set(id,reconcile(id,group,stats,unique,restore,remember))
+    }
+    pageCache=nextPages
+    if(checkState&&roots.length){
+      compareState(roots[0],totals,stats,onName?(id,name)=>names.push([id,name]):null)
+      // A tool can settle between reading its JSONL and taking the SQLite
+      // snapshot. Re-read changed files once before publishing any callbacks.
+      if(retry&&stats.indexMismatch)return scan(roots,collect,options,false)
+    }
+    for(const [row,reason] of unmatched)onUnmatched(row,reason)
+    for(const [id,name] of names)onName(id,name)
+    if(onProject||onParent)for(const [id,group] of groups){
       if(onProject){
         const projects=new Map(group.filter(s=>s.project).map(s=>[s.project.id,s.project]))
         if(projects.size===1)onProject(id,projects.values().next().value)
@@ -570,8 +677,6 @@ export function createScanner(){
         if(parents.size===1)onParent(id,parents.values().next().value)
       }
     }
-    pageCache=nextPages
-    if(checkState&&roots.length)compareState(roots[0],totals,stats,onName)
     collect?.([...unique.values()], quota)
     return {format:'JSONL token_count + verified compaction',dirs,files:cache.size,stats,realtime:'append polling',
       accuracy:unique.size?'measured':'unknown',...summarize([...unique.values()])}

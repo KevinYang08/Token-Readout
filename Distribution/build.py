@@ -23,7 +23,7 @@ RESOURCES = ['usage.mjs','AppIcon.icns','DeepSeekHarness.svg','Core/index.mjs'] 
 SOURCES = ['Dashboard','ModelPalette','ModelVisibilityPreferences','PaletteSettings',
            'Quota','Token','TrendScale','UnitPreferences','NodeRunner','ExchangeSettings',
            'UsageBoard','UsageLedger','UsageMetrics','UsageTrend','UsageAnalysis','UsageCoverage',
-           'ProjectControls','WeeklyBoard','WeeklyCharts','WeeklyReport']
+           'ProjectControls','WeeklyBoard','WeeklyCharts','WeeklyReport','ModelRateCard']
 
 def resource(name):
     if name == 'AppIcon.icns':

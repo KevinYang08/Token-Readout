@@ -5,7 +5,7 @@ private let usagePlatforms = ["DSH", "Codex", "MiniMax", "Grok"]
 
 #if TRIAL
 private let readoutTitle = "Token Readout Trial"
-#elseif PERSONAL
+#elseif PERSONAL || LOCAL_RELEASE
 private let readoutTitle = "Token Readout"
 #else
 private let readoutTitle = "Token Readout Dev"
@@ -21,6 +21,12 @@ struct Reading: Codable, Sendable {
     var compactionTokens: Int?
     var historyTokens: Int?
     var pendingTokens: Int?
+    #if !PERSONAL
+    var unmatched: UnmatchedUsage?
+    var waitingTool: WaitingTool?
+    var incompleteRead: Bool?
+    var verifiedTailTokens: Int?
+    #endif
 
     var needsReview: Bool {
         guard let note else { return false }
@@ -69,10 +75,43 @@ enum Reader {
         } catch NodeRunner.Failure.timeout { return failure("读取超时，请检查日志目录后刷新") }
         catch { return failure("读取失败，请检查日志目录与运行组件") }
     }
+
+    #if !PERSONAL
+    /// Compare usage without display names, which are loaded only for the UI.
+    static func verified(_ sources:[String], baseline:Report, worker:ScanSession) throws -> Report {
+        let encoder = JSONEncoder()
+        encoder.outputFormatting = [.sortedKeys]
+        func anonymous(_ report: Report) throws -> [String:Data] {
+            try report.mapValues { reading in
+                var copy = reading
+                copy.bins = reading.bins.map { bin in
+                    var item = bin
+                    item.sessionName = nil
+                    item.project = nil
+                    return item
+                }
+                return try encoder.encode(copy)
+            }
+        }
+        var candidate = Report()
+        try SnapshotCheck.verify(anonymous(baseline), incremental:{
+            try Task.checkCancellation()
+            candidate = load(sources,session:worker)
+            return try anonymous(candidate)
+        }, full:{
+            try Task.checkCancellation()
+            return try anonymous(load(sources))
+        })
+        return candidate
+    }
+    #endif
 }
 
 enum RefreshMode {
     case incremental, full
+    #if !PERSONAL
+    case repair
+    #endif
 }
 
 #if !PERSONAL
@@ -103,7 +142,10 @@ final class Usage: ObservableObject {
     @Published var page = "总览"
     let palette = ModelPalette()
     private var generation = 0
-    private var scan: Task<Report, Never>?
+    #if !PERSONAL
+    @Published var repairStatus: RepairStatus = .idle
+    #endif
+    private var scan: Task<Report, Error>?
     private var session: ScanSession?
     func refresh(_ names: [String], mode: RefreshMode = .incremental) {
         generation += 1
@@ -111,6 +153,10 @@ final class Usage: ObservableObject {
         scan?.cancel()
         scan = nil
         if mode == .full || names.isEmpty { session = nil }
+        #if !PERSONAL
+        if mode == .repair { repairStatus = .checking }
+        else if mode == .full || repairStatus == .checking || Set(report.keys) != Set(names) { repairStatus = .idle }
+        #endif
         if report.keys.contains(where: { !names.contains($0) }) {
             report = report.filter { names.contains($0.key) }
         }
@@ -122,18 +168,63 @@ final class Usage: ObservableObject {
         #if !PERSONAL
         if session == nil { session = ScanSession() }
         #endif
-        let job = Task.detached(priority: .utility) { [session] in Reader.load(names, session: session) }
+        // Do not replace the active worker or report until verification succeeds.
+        let worker: ScanSession?
+        #if !PERSONAL
+        worker = mode == .repair ? ScanSession() : session
+        #else
+        worker = session
+        #endif
+        #if !PERSONAL
+        let existing = Set(report.compactMap { $0.value.bins.isEmpty ? nil : $0.key })
+        #endif
+        let job = Task.detached(priority:.utility) { () throws -> Report in
+            #if !PERSONAL
+            if mode == .repair, let worker {
+                let data = try Reader.verified(names,baseline:Reader.load(names),worker:worker)
+                if data.contains(where:{ name, reading in
+                    reading.incompleteRead == true || (reading.issues == nil && reading.needsReview) ||
+                    (existing.contains(name) && reading.note == "未找到日志")
+                }) {
+                    throw NodeRunner.Failure.failed
+                }
+                return data
+            }
+            #endif
+            return Reader.load(names,session:worker)
+        }
         scan = job
         Task {
-            let data = await job.value
+            let outcome = await job.result
             guard ticket == generation else { return }
             scan = nil
+            busy = false
+            let data: Report
+            do { data = try outcome.get() }
+            catch {
+                #if !PERSONAL
+                switch error {
+                case SnapshotCheck.Failure.changing:
+                    repairStatus = .failed("日志持续变化，已保留原统计。请在任务结束后重试。")
+                case SnapshotCheck.Failure.mismatch:
+                    repairStatus = .failed("全量和增量统计不一致，已保留原统计。请检查日志是否完整。")
+                default:
+                    repairStatus = .failed("无法读取完整日志，已保留原统计。请检查日志目录与权限。")
+                }
+                #endif
+                return
+            }
+            #if !PERSONAL
+            if mode == .repair {
+                session = worker
+                repairStatus = .verified
+            }
+            #endif
             for (source, reading) in data {
                 palette.register(reading.bins.map(\.model), platform: source)
             }
             report = data
             updated = Date()
-            busy = false
         }
     }
 }
@@ -267,20 +358,29 @@ private struct CoverageButton: View {
 private struct LocalDataLabel: View {
     let sources: [SourceCoverage]
     let updated: Date?
+    let busy: Bool
+    @Binding var status: RepairStatus
+    let repair: () -> Void
     @LocalViewState private var expanded = false
 
     var body: some View {
         let warnings = sources.flatMap(\.warnings)
         let pending = sources.contains { $0.pending }
-        Button { expanded.toggle() } label: {
-            Label(!warnings.isEmpty ? "待核对 · \(warnings.count)" : pending ? "本机数据 · 待匹配" : "本机数据",
+        let waiting = sources.contains { $0.waitingTool != nil }
+        Button {
+            if !expanded && status != .checking { status = .idle }
+            expanded.toggle()
+        } label: {
+            Label(!warnings.isEmpty ? "待核对 · \(warnings.count)" : waiting ? "等待工具结果" : pending ? "本机数据 · 待匹配" : "本机数据",
                   systemImage:!warnings.isEmpty ? "exclamationmark.triangle" : pending ? "clock" : "lock")
-                .font(.callout).foregroundStyle(warnings.isEmpty ? Color.secondary : .orange)
+                .font(.callout).foregroundStyle(warnings.isEmpty && !waiting ? Color.secondary : .orange)
         }
         .buttonStyle(.plain)
         .accessibilityLabel("查看数据完整性")
         .help(warnings.first ?? "查看各平台完整性、统计范围和补计情况")
-        .popover(isPresented:$expanded) { CoveragePanel(sources:sources,updated:updated) }
+        .popover(isPresented:$expanded) {
+            CoveragePanel(sources:sources,updated:updated,busy:busy,status:status,repair:repair)
+        }
     }
 }
 #endif
@@ -316,7 +416,8 @@ struct Panel: View {
             let r = usage.report[id]
             return SourceCoverage(id:id,bins:r?.bins ?? [],note:r?.note,warnings:r?.issues ?? [],
                                   details:r?.coverage ?? [],history:r?.historyTokens ?? 0,loading:r == nil,
-                                  pending:(r?.pendingTokens ?? 0) > 0)
+                                  pending:(r?.pendingTokens ?? 0) > 0,unmatched:r?.unmatched,
+                                  waitingTool:r?.waitingTool,recovered:(r?.verifiedTailTokens ?? 0) > 0)
         }
     }
     #endif
@@ -381,7 +482,9 @@ struct Panel: View {
                         #if !PERSONAL
                         RefreshMenu { usage.refresh(names, mode: $0) }
                             .font(.callout).disabled(usage.busy)
-                        LocalDataLabel(sources:coverage,updated:usage.updated)
+                        LocalDataLabel(sources:coverage,updated:usage.updated,busy:usage.busy,status:$usage.repairStatus) {
+                            usage.refresh(names,mode:.repair)
+                        }
                         #else
                         CoverageButton(sources: selected, report: usage.report)
                         #endif
@@ -493,30 +596,11 @@ struct TokenReadoutApp: App {
         if CommandLine.arguments.contains("--check") {
             let sources = usagePlatforms
             var results = Reader.load(sources)
-            #if !TRIAL && !PERSONAL
+            #if !PERSONAL
             if CommandLine.arguments.contains("--verify-worker") {
                 let worker = ScanSession()
-                let encoder = JSONEncoder()
-                encoder.outputFormatting = [.sortedKeys]
-                func anonymous(_ report: Report) throws -> [String:Data] {
-                    try report.mapValues { reading in
-                        var copy = reading
-                        copy.bins = reading.bins.map { bin in
-                            var item = bin
-                            item.sessionName = nil
-                            item.project = nil
-                            return item
-                        }
-                        return try encoder.encode(copy)
-                    }
-                }
                 do {
-                    try SnapshotCheck.verify(anonymous(results),incremental:{
-                        try anonymous(Reader.load(sources,session:worker))
-                    },full:{
-                        results = Reader.load(sources)
-                        return try anonymous(results)
-                    })
+                    results = try Reader.verified(sources, baseline:results, worker:worker)
                 } catch SnapshotCheck.Failure.mismatch(let affected) {
                     print("增量与全量不一致 · " + affected.joined(separator:"、"))
                     exit(2)
@@ -560,7 +644,7 @@ struct TokenReadoutApp: App {
                 .environmentObject(unitPreferences)
                 .environmentObject(modelVisibility)
                 #if !PERSONAL
-                .environment(\.exchangeRate, rates.current)
+                .modifier(ExchangeScope(rates: rates))
                 .onChange(of: appPhase, initial: true) { _, phase in
                     rates.setActive(phase == .active)
                 }
@@ -592,6 +676,9 @@ struct TokenReadoutApp: App {
                 }
                 .tabItem { Label("通用", systemImage: "gearshape") }
                 #if !PERSONAL
+                ModelRateSettings(models: Set(usage.report.values.lazy.flatMap { $0.bins.lazy.map(\.model) })
+                    .subtracting(["未知模型","分页历史"]))
+                    .tabItem { Label("模型单价", systemImage: "tag") }
                 ExchangeSettings(rates: rates)
                     .tabItem { Label("汇率设置", systemImage: "dollarsign.arrow.circlepath") }
                 #endif

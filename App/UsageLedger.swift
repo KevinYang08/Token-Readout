@@ -396,6 +396,7 @@ struct UsagePriceEditor: View {
     @LedgerState private var output = ""
     @LedgerState private var read = ""
     @LedgerState private var write = ""
+    @LedgerState private var showingOfficial = false
 
     private var prices: [String:UsagePrice] { UsagePrice.decode(stored) }
 
@@ -425,7 +426,15 @@ struct UsagePriceEditor: View {
 
     var body: some View {
         VStack(alignment:.leading,spacing:14) {
-            Text("自定义模型单价").font(.title2.bold())
+            HStack {
+                Text("自定义模型单价").font(.title2.bold())
+                Spacer()
+                if ModelRateCard.lookup(model) != nil {
+                    Button("查看官网参考价") { showingOfficial = true }
+                        .buttonStyle(.link)
+                        .popover(isPresented:$showingOfficial) { ModelRateDetails(model:model) }
+                }
+            }
             if models.isEmpty {
                 Text("识别到带模型名的用量明细后，即可设置单价。").foregroundStyle(.secondary)
             } else {
@@ -445,7 +454,7 @@ struct UsagePriceEditor: View {
                     GridRow { Text("缓存读取"); TextField("留空沿用输入价",text:$read) }
                     GridRow { Text("缓存写入"); TextField("留空沿用输入价",text:$write) }
                 }.textFieldStyle(.roundedBorder)
-                Text("仅保存在本机试用版。单价可为 0。若分项不足以计算自定义费用，将显示为未计价。")
+                Text("仅保存在本机。单价可为 0。若分项不足以计算自定义费用，将显示为未计价。")
                     .font(.caption).foregroundStyle(.secondary)
             }
             HStack {

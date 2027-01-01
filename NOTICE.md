@@ -1,6 +1,6 @@
-# Token Readout V1.5 · 构建 12
+# Token Readout V1.6 · 构建 13
 
-Copyright (C) 2026 KevinYang08
+Copyright (C) 2026–2027 KevinYang08
 
 SPDX-License-Identifier: GPL-3.0-only
 

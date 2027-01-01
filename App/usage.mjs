@@ -22,8 +22,8 @@ const normal=new Set(['absent','unpairedTokens','tokenEvents','children','seeded
   'pluginAbsentOrUnverified','holidayCalendarUnavailable','cacheWatermarkMismatch'])
 const labels={
   noInfo:'条计数事件没有用量字段',withoutUsage:'条对话事件没有用量字段',
-  indexMismatch:'个线程的累计数与日志不同',
-  indexUnavailable:'次本机索引核对失败',unpairedUsage:'条用量记录尚未匹配，等待日志更新',
+  indexMismatch:'个会话的索引累计数与日志不一致。请在任务结束后核对并修复，仅凭索引无法补计。',
+  indexUnavailable:'次本机索引核对失败',unpairedUsage:'条用量明细缺少对应计数，无法核实',
   invalidChildTime:'个子会话时间异常',invalidHistoryBase:'处历史分页信息异常',
   ambiguousHistory:'段历史与现有记录重叠，未补计',cumulativeGap:'处累计值跳变，差额未计入',
   resetBaseline:'处累计值重置，按可核实记录重新起算',noCumulative:'条记录缺少累计值',
@@ -37,6 +37,18 @@ const labels={
   depthLimit:'处目录过深',symlinksSkipped:'个链接已跳过',unknownLine:'条记录无法识别',
   unverifiedVersion:'个会话来自未验证的版本',duplicateTurn:'个重复轮次已跳过'
 }
+const recoveryReasons={
+  copies:'同一会话有多份日志，无法排除重复计数。',
+  multiple:'这个会话有多条明细缺少计数，无法逐笔核实。',
+  writing:'日志最后一行还没写完。',
+  notFinal:'这条明细之后还有活动，无法用末尾累计值单独核实。',
+  history:'该会话含分支或分页历史，无法排除继承的用量。',
+  discontinuous:'日志存在重置、缺口或冲突，累计用量不连续。',
+  baseline:'同一轮次缺少可核实的上一笔计数或完整的记录标识。',
+  sequence:'明细与计数的时间顺序无法核实。',
+  counters:'会话或轮次的累计用量字段不完整或无效。',
+  difference:'会话、轮次的累计增量和用量明细未能完全对上。'
+}
 const scopeLabels={
   inferredTokens:'Token 来自累计差额，已扣除重复明细，调用次数未知',
   attemptWithoutCounters:'次尝试未返回用量，不单独计数',
@@ -47,10 +59,22 @@ const scopeLabels={
 }
 function diagnostics(r,issues,coverage){
   const stats={...r.stats}
+  let unmatchedMessage
+  if(stats.verifiedTailTokens){
+    coverage.push('已补计 '+format(stats.verifiedTailTokens)+' Token。日志末尾缺少计数，会话和轮次的累计增量均与明细一致。')
+    delete stats.verifiedTailTokens
+  }
   if(stats.awaitingSettlement){
     stats.unpairedUsage-=stats.awaitingSettlement
     stats.unpairedTokens-=stats.awaitingTokens
-    coverage.push(format(stats.awaitingSettlement)+' 条近两分钟的用量记录待匹配，'+format(stats.awaitingTokens)+' Token 暂未计入')
+    if(stats.waitingToolRecords){
+      coverage.push(format(stats.waitingToolRecords)+' 条明细等待工具结果，'+format(stats.waitingToolTokens)+' Token 暂未计入')
+      stats.awaitingSettlement-=stats.waitingToolRecords
+      stats.awaitingTokens-=stats.waitingToolTokens
+      delete stats.waitingToolRecords
+      delete stats.waitingToolTokens
+    }
+    if(stats.awaitingSettlement)coverage.push(format(stats.awaitingSettlement)+' 条用量记录待匹配，'+format(stats.awaitingTokens)+' Token 暂未计入')
     delete stats.awaitingSettlement
     delete stats.awaitingTokens
   }
@@ -59,11 +83,18 @@ function diagnostics(r,issues,coverage){
   }
   for(const [key,n] of Object.entries(stats)){
     if(n&&Object.hasOwn(scopeLabels,key)){coverage.push(format(n)+" "+scopeLabels[key]);continue}
-    if(n&&!normal.has(key))issues.push(format(n)+' '+(labels[key]??'处其他异常')+
-      (key==='unpairedUsage'?'（'+format(stats.unpairedTokens)+' Token 未计入）':''))
+    if(n&&!normal.has(key)){
+      const message=format(n)+' '+(labels[key]??'处其他异常')+
+        (key==='unpairedUsage'?'（'+format(stats.unpairedTokens)+' Token 未计入）':'')
+      if(key==='unpairedUsage')unmatchedMessage=message
+      issues.push(message)
+    }
   }
   if(r.missing.totalTokens)issues.push(format(r.missing.totalTokens)+' 条记录缺少总量')
   if(r.missingTime>(stats.historyPrefixes??0))issues.push('缺少日期的用量只计入「全部」')
+  const incompleteRead=['inaccessible','readFailed','unreadableOrIncomplete','unstableSnapshot','indexUnavailable']
+    .some(key=>stats[key]>0)
+  return {message:unmatchedMessage,incompleteRead}
 }
 // Keep the previous aggregation for the personal build.
 const detail = process.env.READOUT_USAGE_DETAILS === '1'
@@ -75,7 +106,7 @@ const standard = new Map([
 ])
 function listPrice(r) {
   const rate=standard.get(r.model)
-  if(!rate||r.platform!=='Codex'||!['rollout.token_count','rollout.compaction'].includes(r.dataSource))return null
+  if(!rate||r.platform!=='Codex'||!['rollout.token_count','rollout.compaction','rollout.verified_tail'].includes(r.dataSource))return null
   const {inputTokens:i,outputTokens:o,cacheReadTokens:c,cacheWriteTokens:w}=r
   if(i==null||o==null||c==null||i<c+(w??0)||i+o!==r.totalTokens)return null
   const long=i>272000
@@ -156,6 +187,7 @@ function report(){
       const issues=[]
       const root=roots[name]
       let r,quota,bins
+      let latest=null,unmatchedSession,waitingTool,reason
       const names=new Map(),parents=new Map(),projects=new Map()
       const sessionKey=id=>hash(name,id).slice(0,24)
       const onName=showNames ? (id,value)=>{
@@ -170,7 +202,17 @@ function report(){
       if(name==='DSH')r=scan(root,'prices',collect,{cache:dshCache,onName,onProject})
       if(name==='Codex'){
         const onParent=showNames ? (id,parent)=>parents.set(sessionKey(id),sessionKey(parent)) : undefined
-        r=codex([root],collect,{checkState:true,onName,onParent,onProject})
+        r=codex([root],collect,{checkState:true,onName,onParent,onProject,onUnmatched:(row,blocker)=>{
+          const time=Date.parse(row.timestamp)
+          const session=detail?row.sessionId.slice(0,24):undefined
+          if(blocker==='tool'){
+            if(!waitingTool||time<waitingTool.since)waitingTool={since:time,session}
+          }else if(latest===null||time>latest){
+            reason=recoveryReasons[blocker]
+            latest=Number.isFinite(time)?time:null
+            unmatchedSession=session
+          }
+        }})
         if(onName){
           try{
             const index=read(join(root,'session_index.jsonl'),8<<20)
@@ -193,12 +235,16 @@ function report(){
         bin.project=projects.get(parent)??projects.get(bin.session)
       }
       const coverage=[]
-      diagnostics(r,issues,coverage)
+      const {message,incompleteRead}=diagnostics(r,issues,coverage)
       const sum=from=>bins.filter(b=>!b.undated&&new Date(b.hour*3600000).toISOString().slice(0,10)>=from)
         .reduce((n,b)=>n+b.total,0)
       const total=r.totals.totalTokens
       if(total!=null&&(!Number.isSafeInteger(total)||bins.reduce((n,b)=>n+b.total,0)!==total))throw Error('mismatch')
       result[name]={quota,bins,values:total==null?[]:[sum(today),sum(week),total],
+        ...(incompleteRead?{incompleteRead}:{}),
+        ...(message?{unmatched:{message,latest,session:unmatchedSession,reason}}:{}),
+        ...(waitingTool?{waitingTool:{...waitingTool,tokens:r.stats.waitingToolTokens}}:{}),
+        ...(r.stats.verifiedTailTokens?{verifiedTailTokens:r.stats.verifiedTailTokens}:{}),
         ...(r.stats.awaitingSettlement?{pendingTokens:r.stats.awaitingTokens}:{}),
         compactionTokens:r.stats.compactionTokens??0,historyTokens:r.stats.historyTokens??0,
         issues,coverage,note:issues.length?'部分记录待核对':!r.files?'未找到日志':!r.samples?'暂无用量记录':null}

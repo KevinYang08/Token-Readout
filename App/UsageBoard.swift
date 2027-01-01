@@ -430,7 +430,7 @@ private struct ModelShareCard: View {
 
 struct CostDetails: View {
   @Environment(\.dismiss) private var dismiss
-  @Environment(\.exchangeRate) private var rate
+  @ObservedObject var rates: ExchangePreferences
   let current: UsageFacts
   let previous: UsageFacts?
   @Binding var currency: CostCurrency
@@ -454,7 +454,7 @@ struct CostDetails: View {
       Picker("显示币种", selection: $currency) {
         ForEach(CostCurrency.allCases, id: \.self) { unit in Text(unit.rawValue).tag(unit) }
       }.pickerStyle(.segmented)
-      Text(rate.label).font(.callout).foregroundStyle(.secondary)
+      CostExchangeLine(rates: rates)
       if let editPrices {
         Button("自定义模型单价…") {
           dismiss()
@@ -467,6 +467,7 @@ struct CostDetails: View {
 }
 
 struct CostDetailsButton: View {
+  @EnvironmentObject private var rates: ExchangePreferences
   let current: UsageFacts
   var previous: UsageFacts? = nil
   @Binding var currency: CostCurrency
@@ -482,7 +483,7 @@ struct CostDetailsButton: View {
     }
     .buttonStyle(.plain).accessibilityLabel("花费详情及显示币种")
     .popover(isPresented: $showing) {
-      CostDetails(current: current, previous: previous, currency: $currency,
+      CostDetails(rates: rates, current: current, previous: previous, currency: $currency,
                   editPrices: editPrices)
     }
     .padding(13)

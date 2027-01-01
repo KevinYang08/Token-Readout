@@ -10,6 +10,7 @@ struct ProjectCatalog {
     let projects: [UsageProject]
     let names: [String:String]
     let rows: [Bin]
+    let available: [String]
 
     static func decode(_ data: Data) -> [String:UsageProject] {
         let values = (try? JSONDecoder().decode([String:UsageProject].self, from:data)) ?? [:]
@@ -35,14 +36,18 @@ struct ProjectCatalog {
         return (try? JSONEncoder().encode(labels)) ?? data
     }
 
-    init(_ input: [Bin], assignments: Data = Data()) {
+    init(_ input: [Bin], assignments: Data = Data(), filterPlatform: String = "") {
         let manual = Self.decode(assignments)
         var known = [String:UsageProject]()
+        var used = Set<String>()
         rows = input.map { bin in
             var value = bin
             if let project = value.project { known[project.id] = project }
             value.assignedProject = bin.session.flatMap { manual[$0] }
             if let project = value.assignedProject { known[project.id] = project }
+            if filterPlatform.isEmpty || value.source == filterPlatform {
+                used.insert(value.effectiveProject?.id ?? Self.unassigned)
+            }
             return value
         }
         let items = known.values.sorted {
@@ -58,11 +63,7 @@ struct ProjectCatalog {
         titles[Self.unassigned] = Self.unassignedTitle
         projects = items
         names = titles
-    }
-
-    var available: [String] {
-        let used = Set(rows.map { $0.effectiveProject?.id ?? Self.unassigned })
-        return projects.map(\.id).filter(used.contains) + (used.contains(Self.unassigned) ? [Self.unassigned] : [])
+        available = items.map(\.id).filter(used.contains) + (used.contains(Self.unassigned) ? [Self.unassigned] : [])
     }
 
     func filtered(_ id: String) -> [Bin] {

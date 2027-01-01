@@ -177,7 +177,7 @@ struct WeeklyReport {
         lines += ["","## 统计范围","","- 仅含本机已启用来源的有日期记录。未分配日期的用量不参与比较，破折号表示没有可用记录。"]
         if week.isCurrent { lines.append("- 本周和上周均只取已结束的整小时。") }
         for notice in scope.notices { lines.append("- " + notice + "。") }
-        if !scope.pending.isEmpty { lines.append("- " + scope.pending.joined(separator:"、") + " 有近期记录待匹配，暂未计入。") }
+        if !scope.pending.isEmpty { lines.append("- " + scope.pending.joined(separator:"、") + " 有用量记录待匹配，暂未计入。") }
         if current.incomplete || previous.incomplete { lines.append("- 分项或调用次数不全，仅汇总已知值。") }
         lines.append("- 费用按当前单价估算，不代表账单。" + (currency == .automatic ? "保留原币种。" : rate.label + "。"))
         return lines.joined(separator:"\n") + "\n"

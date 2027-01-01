@@ -791,9 +791,6 @@ struct UsageDashboard:View {
                     Text("全部模型").tag("")
                     ForEach(models,id:\.self){ Text($0).tag($0) }
                 }.labelsHidden().frame(width: 164, alignment: .trailing)
-                #if !PERSONAL
-                ProjectMenu(catalog:catalog,selection:$projectID)
-                #endif
             }
             #if !PERSONAL
             if !projectID.isEmpty {

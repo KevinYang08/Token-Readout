@@ -40,7 +40,7 @@ struct WeeklyBoard: View {
         catch { exportError = true }
     }
 
-    private func navigation(_ report:WeeklyReport, scope:WeeklyScope, catalog:ProjectCatalog) -> some View {
+    private func navigation(_ report:WeeklyReport, scope:WeeklyScope) -> some View {
         let week = report.week
         let first = bins.lazy.filter { $0.undated != true }.map(\.day).min() ?? week.currentMonday
         func markdown() -> String { report.markdown(currency:currency,rate:rate,scope:scope) }
@@ -72,7 +72,6 @@ struct WeeklyBoard: View {
                 Text("全部平台").tag("")
                 ForEach(coverage) { source in Text(UsagePlatform.label(source.id)).tag(source.id) }
             }.labelsHidden().frame(width:100)
-            ProjectMenu(catalog:catalog,selection:$projectID)
             Menu {
                 Button("保存为 Markdown…") { save(markdown(),week:week) }
                 Button("复制周报") {
@@ -143,14 +142,14 @@ struct WeeklyBoard: View {
     }
 
     var body: some View {
-        let catalog = ProjectCatalog(bins,assignments:assignments)
+        let catalog = ProjectCatalog(bins,assignments:assignments,filterPlatform:platform)
         let sources = coverage.filter { platform.isEmpty || $0.id == platform }
         let scope = WeeklyScope(sources,projectID:projectID,model:model)
         let scoped = catalog.filtered(projectID).filter { (platform.isEmpty || $0.source == platform) && (model.isEmpty || $0.model == model) }
         let report = WeeklyReport(scoped,week:ReportWeek(day:anchor,now:asOf),
                                   showZeroUsage:visibility.showZeroUsageModels,prices:UsagePrice.decode(priceData))
         VStack(alignment:.leading,spacing:10) {
-            navigation(report,scope:scope,catalog:catalog)
+            navigation(report,scope:scope)
             filters(catalog)
             contents(report,scope:scope,catalog:catalog)
         }

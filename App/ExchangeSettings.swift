@@ -108,6 +108,10 @@ final class ExchangePreferences: ObservableObject {
     }
 
     var current: ExchangeRate { automatic ? (quote?.rate ?? manual) : manual }
+    var failureNotice: String? {
+        guard automatic, failedAt != nil, !updating else { return nil }
+        return quote == nil ? "更新失败，暂用自定义汇率" : "更新失败，沿用上次获取的汇率"
+    }
 
     func save(_ rate: ExchangeRate) {
         manual = rate
@@ -163,6 +167,55 @@ final class ExchangePreferences: ObservableObject {
 
 private typealias FXState<Value> = SwiftUI.State<Value>
 
+// Keep the conversion value and the live object used in popovers on the same subscription.
+struct ExchangeScope: ViewModifier {
+    @ObservedObject var rates: ExchangePreferences
+
+    func body(content: Content) -> some View {
+        content.environment(\.exchangeRate, rates.current).environmentObject(rates)
+    }
+}
+
+struct CostExchangeLine: View {
+    @ObservedObject var rates: ExchangePreferences
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 5) {
+            HStack {
+                Text(rates.current.label).font(.callout).monospacedDigit()
+                    .lineLimit(1).minimumScaleFactor(0.8)
+                Spacer(minLength: 4)
+                Toggle("自动更新", isOn: $rates.automatic)
+                    .toggleStyle(.switch).controlSize(.small).fixedSize()
+                    .accessibilityLabel("自动更新汇率")
+                    .help("与汇率设置同步。开启后在前台向 Coinbase 查询美元兑人民币汇率。")
+            }
+            if rates.automatic {
+                HStack(spacing: 4) {
+                    Group {
+                        if let quote = rates.quote {
+                            Text("Coinbase ·")
+                            Text(quote.fetched, format: .dateTime.month().day().hour().minute())
+                        } else {
+                            Text(rates.updating ? "正在获取报价，暂用自定义汇率" : "Coinbase · 尚未获取报价")
+                        }
+                    }.foregroundStyle(.secondary)
+                    Spacer(minLength: 2)
+                    Button(rates.updating ? "更新中…" : "立即更新") { rates.refresh() }
+                        .buttonStyle(.link).disabled(rates.updating)
+                }.font(.caption)
+                if let message = rates.failureNotice {
+                    Label(message, systemImage: "exclamationmark.triangle")
+                        .font(.caption).foregroundStyle(.orange)
+                }
+            } else {
+                Text("当前使用自定义汇率，开启后从 Coinbase 获取。")
+                    .font(.caption).foregroundStyle(.secondary)
+            }
+        }
+    }
+}
+
 struct ExchangeSettings: View {
     @ObservedObject var rates: ExchangePreferences
     @FXState private var draft = ""
@@ -206,9 +259,8 @@ struct ExchangeSettings: View {
                         if rates.updating { ProgressView().controlSize(.small) }
                         Button("立即更新") { rates.refresh() }.disabled(rates.updating)
                     }
-                    if rates.failedAt != nil {
-                        Label(rates.quote == nil ? "更新失败，暂用自定义汇率" : "更新失败，沿用上次获取的汇率",
-                              systemImage: "exclamationmark.triangle")
+                    if let message = rates.failureNotice {
+                        Label(message, systemImage: "exclamationmark.triangle")
                             .font(.callout).foregroundStyle(.orange)
                     }
                 } footer: {

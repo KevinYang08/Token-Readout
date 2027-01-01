@@ -1,60 +1,62 @@
-# Token Readout V1.5 · 词元用量
+# Token Readout
 
-在 Mac 上查看 DeepSeek Harness、Codex、MiniMax Code 和 Grok 的本机 Token 用量。按日期、模型和项目筛选，查看每日趋势、年度热力图和会话明细。Codex 额度与重置倒计时取决于本地记录。
+**macOS 上的 AI 编程工具用量统计**
 
-[下载 Token Readout Trial V1.5（构建 12，约 47 MB）](https://github.com/KevinYang08/Token-Readout/raw/refs/heads/main/Token-Readout-V1.5-trial-12-arm64.zip) · [下载 SHA-256 校验文件](https://github.com/KevinYang08/Token-Readout/raw/refs/heads/main/SHA256SUMS.txt)
+Token Readout 把 **Codex、DeepSeek Harness、MiniMax Code 和 Grok** 的本机 Token 用量汇总成一张周报。对比本周和上周，点开用量突增的那一天，按模型、项目或会话查看明细。
 
-[V1.5 对应源码与构建脚本](#从源码构建) · [GNU GPL 第 3 版全文](./LICENSE) · [版权和第三方声明](./NOTICE.md)
+[**下载 V1.6 试用版**](https://github.com/KevinYang08/Token-Readout/raw/refs/heads/main/Token-Readout-V1.6-trial-13-arm64.zip) · [SHA-256 校验文件](https://github.com/KevinYang08/Token-Readout/raw/refs/heads/main/SHA256SUMS.txt) · [安装说明](#安装与升级) · [从源码构建](./Distribution/README.md)
 
-适用于 **Apple Silicon Mac（M 系列），macOS 14 及以上**。内置 Node.js 26.13.1，无需另装运行环境。
+Apple Silicon（M 系列） · macOS 14 及以上 · 构建 13 · 约 45 MB
 
-## V1.5 更新
+内置 Node.js，无需另装运行环境或填写 API 密钥。
 
-- **周报**默认显示上一个完整自然周。点「切换本周」查看截至北京时间最近整点的用量，与上周同期对比。点「切换上周」返回。周报可复制或保存为 Markdown。
-- **项目和会话**按工作目录自动归类，也可在会话详情里调整所属项目。点击趋势图上的时段或周报中的日期，即可查看对应会话。
-- **用量明细**支持按模型、平台、项目或会话查看。平台名称前增加了图标。点击明细可查看详情，有匹配记录时可导出 CSV。
-- **参考花费**按所选币种汇总，详情保留原币金额和汇率。新增数据完整性说明，改进 Codex 重复记录核对、MiniMax 快照读取和 Grok 调用次数统计。
+![Token Readout 试用版周报，按天对比两周用量并列出模型明细。图中使用模拟数据](./Preview/weekly.png)
+
+*周报示例使用模拟数据。蓝色是本期，灰色是上期。*
+
+## 从用量变化找到具体会话
+
+| 想了解什么 | 在应用里怎么查 |
+| --- | --- |
+| 用量在哪天增加了？ | 打开「周报」，点「切换本周」比较上周同期。点日期可查看当天的会话。 |
+| 哪个项目用得最多？ | 在「用量明细」切到「项目」，点项目名，再选「查看项目会话」。 |
+| 哪个模型的缓存命中率更高？ | 在「用量明细」切到「模型」，对照调用次数、命中率和 Token，点行查看输入与输出。 |
+| 如何分享统计？ | 周报可以复制或保存为 Markdown。当前筛选的用量明细可以导出为 CSV。 |
+
+周报按北京时间从周一开始，默认显示上一个完整自然周。本周只统计到最近一个完整小时。比如周三 14:30 查看，两周都比较到周三 14:00。
+
+## V1.6 更新
+
+- **模型单价**　打开「设置 → 模型单价」，按品牌或型号搜索。点型号查看分档条件、核对日期和官网来源，DeepSeek 分时价格按高峰和闲时分别列出。
+- **汇率同步**　「花费详情」和「汇率设置」共用同一份美元兑人民币汇率，可以手动填写或开启自动更新。
+- **数据核对**　点右上角「本机数据」，每个平台一行，点开看明细。遇到异常会直接显示原因，核对时只重建本机统计，保留原始日志。
 
 ## 安装与升级
 
-> 试用版使用本地签名，尚未通过 Apple 公证。macOS 可能阻止首次启动。遇到安全警告请停止安装并反馈提示，保留系统安全设置。
+1. 下载上方的试用版 ZIP 和校验文件，放在同一文件夹。在该目录打开终端，运行 `shasum -a 256 -c SHA256SUMS.txt`，确认结果为 `OK`。
+2. 如果已安装旧试用版，先退出并保留副本。解压 ZIP，把完整的 `Token Readout Trial.app` 拖入「应用程序」并打开。升级后原试用版设置会保留。
+3. 在「设置 → 通用」选择平台。按 ⌘R 读取新记录，按 ⇧⌘R 重新读取全部日志。今天没有记录时，切到「全部」查看历史。
 
-1. 下载 ZIP 与校验文件。在两份文件所在目录运行 `shasum -a 256 -c SHA256SUMS.txt`，确认显示 `OK`。
-2. 更新前退出旧试用版并保留副本。解压后将完整的 `Token Readout Trial.app` 拖入「应用程序」并打开。沿用原试用版偏好，已保存的单位和自定义颜色优先。
-3. 在「设置」中选择采集平台、数字单位和自动刷新间隔。按 `⌘R` 增量刷新，按 `⇧⌘R` 全量刷新。今天没有记录时，可选「全部」查看历史。
+> 试用版使用本地签名，尚未通过 Apple 公证。若 macOS 阻止启动，请停止安装，保留系统安全设置，并通过 [Issues](https://github.com/KevinYang08/Token-Readout/issues) 反馈提示。
 
-## 数据与隐私
+## 常见问题
 
-应用只读访问当前用户的本机用量日志，设置保存在本机。无需 API 密钥或辅助功能权限。统计按北京时间分组，参考花费为估算值，实际金额以平台账单为准。
+**为什么出现「等待工具结果」或「待核对」？**
 
-CSV 和 Markdown 导出会省略会话名、备注和目录，并用短编号标识项目。文件仍包含平台、模型和用量等信息，分享前请检查。
+Codex 有时先记录用量，等工具返回后才写入正式计数。显示「等待工具结果」时，先回到对应会话查看是否需要确认操作。任务结束后若仍显示「待核对」，点开提示，选择「核对并修复」。能核实的记录只计一次，证据不足的记录会继续提示。
 
-应用不上传对话或用量。自动更新汇率默认关闭，开启后会向 Coinbase 查询公开汇率，请求中不包含本机用量或对话。Node.js 许可随应用提供。
+**为什么参考花费和账单不同？**
 
-## 从源码构建
+应用按可计价的本机用量估算花费。`*` 表示只计入了部分记录，`—` 表示缺少可用价格。设置里的单价表供查阅，实际扣费和订阅额度以平台为准。
 
-本仓库提供 V1.5（构建 12）的对应源码。应用界面和用量统计入口在 [App](./App)，平台读取器在 [Adapters](./Adapters)，通用数据处理在 [Core](./Core)。[Distribution](./Distribution) 包含构建脚本、打包脚本和离线验收脚本。
+**哪些数据会离开这台 Mac？**
 
-在 Apple Silicon Mac 上安装带 Swift 编译器的 Xcode 命令行工具和 Python 3。发布时使用 Swift 6.4.4 和 Python 3.9.6。下载本仓库的完整副本后，在仓库根目录运行以下命令。
+应用只读访问本机日志，不上传对话或用量。只统计支持的客户端在这台 Mac 上留下的记录。汇率自动更新默认关闭，开启后会向 Coinbase 查询公开汇率，请求中不含会话或用量信息。
 
-```sh
-shasum -a 256 -c SHA256SUMS.txt
-python3 -B Distribution/build.py
-"build/Token Readout Trial.app/Contents/Helpers/node" Distribution/verify.mjs
-```
+导出的 CSV 和 Markdown 省略会话名、备注和目录，用短编号代替项目名。文件仍含平台、模型和用量等信息，分享前请检查。
 
-默认构建从同目录的试用 ZIP 中读取 Node.js 和许可文件，校验摘要后使用。脚本从 PNG 生成图标，用 Swift 编译应用，并在本机签名。输出位于 `build/Token Readout Trial.app`。验收脚本在临时目录生成模拟数据，覆盖 10 个场景。
+## 源码与许可
 
-也可以单独下载 [Node.js 26.13.1 的 macOS arm64 压缩包](https://nodejs.org/dist/v26.13.1/node-v26.13.1-darwin-arm64.tar.gz)，用以下命令直接构建，无需试用 ZIP。
+本仓库提供与 V1.6 试用包对应的 [SwiftUI 界面](./App)、[平台读取器](./Adapters)、[通用统计逻辑](./Core) 和 [构建与验收脚本](./Distribution)。[查看 V1.5](https://github.com/KevinYang08/Token-Readout/tree/3cef414d114d95a298daac2b825b50f4a5c31257)
 
-```sh
-python3 -B Distribution/build.py ./node-v26.13.1-darwin-arm64.tar.gz
-```
-
-如需打包，构建后运行 `python3 -B Distribution/pack.py`。脚本检查签名、文件清单和解压结果，并运行离线验收。新包包含 LICENSE 和 NOTICE.md，输出到 `build/V1.5/`。若该目录已存在，请先移走之前的产物。
-
-## 开源许可
-
-Token Readout V1.5 的原创代码采用 **GNU General Public License v3.0 only**（`GPL-3.0-only`），仅限第 3 版。完整条款见 [LICENSE](./LICENSE)。程序按许可条款提供，不附带担保。Node.js 和第三方标识见 [NOTICE.md](./NOTICE.md)。
-
-本页保留最初发布的 V1.5 试用 ZIP 及校验值。下载原包时请一并保存 [LICENSE](./LICENSE) 和 [NOTICE.md](./NOTICE.md)。如需获取与某个版本匹配的源码，可在该版本的开源提交中选择 **Code → Download ZIP**。
+原创代码采用 [GNU GPL v3.0（GPL-3.0-only）](./LICENSE)。第三方组件和标识见 [NOTICE.md](./NOTICE.md)。

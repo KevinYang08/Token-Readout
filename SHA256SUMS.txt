@@ -1,1 +1,1 @@
-bc67f1d3b85190c886ab2898d552391cf6a1eaa0697096d1e398ec68e0157a51  Token-Readout-V1.5-trial-12-arm64.zip
+2edd3562661320668ab5294e2e3cb280d1bc3eb771dfa333b2bbd60f9db41713  Token-Readout-V1.6-trial-13-arm64.zip
